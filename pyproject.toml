@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ci-failure-triage-agent"
+version = "0.1.0"
+description = "Local Phase 1 CI failure triage harness"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2",
+    "pytest",
+]
+
+[tool.setuptools.packages.find]
+include = ["triage*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,23 @@
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+
+# Local CI data and evaluation output
+data/raw/
+data/gold/
+eval/last_report.json
+
+# Editor and operating system
+.cursor/
+.vscode/
+.DS_Store
+Thumbs.db
