@@ -35,6 +35,11 @@ def test_metrics_count_failed_runs_as_incorrect():
     assert report["pass_at_1"]["total"] == 2
     assert report["pass_at_1"]["accuracy"] == 0.5
     assert report["failure_count"] == 1
+    assert report["coverage"] == {
+        "successful_runs": 1,
+        "total": 2,
+        "success_rate": 0.5,
+    }
 
 
 def test_metrics_empty_input_does_not_divide_by_zero():

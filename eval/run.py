@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -16,12 +17,12 @@ from pydantic import ValidationError
 
 from eval.metrics import calculate_metrics
 from triage.agent import TriageAgent
-from triage.llm import LLMResponse, MockLLMClient
-from triage.preprocess import clean_ansi, redact_secrets
+from triage.llm import BedrockLLMClient, LLMResponse, MockLLMClient
+from triage.preprocess import LogLimitError, preprocess_log
 from triage.schemas import (
+    SAFETY_LIMITS,
     BuildMeta,
     GoldLabel,
-    LogLine,
     ProcessedLog,
     RunOutcome,
 )
@@ -56,7 +57,16 @@ def _load_gold_labels() -> dict[str, GoldLabel]:
 
 
 def _load_log(log_path: Path) -> tuple[ProcessedLog, dict[str, Any]]:
+    # Reject oversized files before reading them into memory.
+    file_size = log_path.stat().st_size
+    if file_size > SAFETY_LIMITS.max_log_bytes:
+        raise LogLimitError(
+            f"log file is {file_size} bytes; "
+            f"max is {SAFETY_LIMITS.max_log_bytes}"
+        )
+
     text = log_path.read_text(encoding="utf-8", errors="replace")
+
     meta_path = log_path.with_suffix(".meta.json")
     metadata: dict[str, Any] = {}
 
@@ -72,31 +82,17 @@ def _load_log(log_path: Path) -> tuple[ProcessedLog, dict[str, Any]]:
         node=metadata.get("node"),
     )
 
-    # Assign original line numbers before cleaning. The log is then normalized
-    # without merging or renumbering lines.
-    raw_lines = text.splitlines()
-    lines = [
-        LogLine(
-            line_no=line_no,
-            raw=raw_line,
-            text=redact_secrets(clean_ansi(raw_line)),
-        )
-        for line_no, raw_line in enumerate(raw_lines, start=1)
-    ]
-
-    # The full normalized log is retained for read-only tools. The initial
-    # context window is capped to avoid putting an entire large log in prompt.
-    window = lines[-400:]
-
-    processed = ProcessedLog(
-        log_id=log_path.stem,
+    # Use the same preprocessing implementation as the main triage pipeline.
+    # This applies size/line limits, redaction, line numbering, and
+    # failure-context window selection consistently.
+    processed = preprocess_log(
+        raw=text,
         meta=build_meta,
-        lines=lines,
-        window=window,
-        raw_char_count=len(text),
-        window_char_count=sum(len(line.text) for line in window),
+        log_id=log_path.stem,
     )
+
     return processed, metadata
+
 
 
 def _scripted_mock_for_log(processed: ProcessedLog) -> MockLLMClient:
@@ -114,6 +110,27 @@ def _scripted_mock_for_log(processed: ProcessedLog) -> MockLLMClient:
         "is_flaky": False,
     }
     return MockLLMClient([LLMResponse(content=json.dumps(output))])
+
+
+def _build_llm_client(processed: ProcessedLog) -> MockLLMClient | BedrockLLMClient:
+    """Build the LLM client based on environment configuration.
+
+    Mock mode is the default.  Live Bedrock mode requires explicit opt-in via
+    the ``USE_BEDROCK`` environment variable (set to ``true``) plus
+    ``BEDROCK_MODEL_ID``.  No credentials are hardcoded; Bedrock credentials
+    come from the standard AWS credential chain.
+    """
+    if os.environ.get("USE_BEDROCK", "").lower() == "true":
+        model_id = os.environ.get("BEDROCK_MODEL_ID", "")
+        if not model_id:
+            raise ValueError(
+                "USE_BEDROCK=true but BEDROCK_MODEL_ID is not set. "
+                "Set BEDROCK_MODEL_ID to a Bedrock model ID (e.g. "
+                "anthropic.claude-3-sonnet-20240229-v1:0) or leave "
+                "USE_BEDROCK unset for mock mode."
+            )
+        return BedrockLLMClient(model_id=model_id)
+    return _scripted_mock_for_log(processed)
 
 
 def _grounding_for_result(result: Any, processed: ProcessedLog) -> float | None:
@@ -160,7 +177,11 @@ def run_evaluation() -> dict[str, Any]:
                 "outcome": "load_error",
                 "grounding_score": None,
                 "latency_ms": None,
-                "backend": "mock",
+                "backend": (
+                    "live"
+                    if os.environ.get("USE_BEDROCK", "").lower() == "true"
+                    else "mock"
+                ),
             })
             load_errors.append({
                 "log_id": log_id,
@@ -171,7 +192,7 @@ def run_evaluation() -> dict[str, Any]:
         started = time.monotonic()
         try:
             processed, metadata = _load_log(log_path)
-            llm = _scripted_mock_for_log(processed)
+            llm = _build_llm_client(processed)
             run = TriageAgent(llm).run(processed)
             elapsed_ms = int((time.monotonic() - started) * 1000)
 
@@ -194,11 +215,16 @@ def run_evaluation() -> dict[str, Any]:
                 "outcome": "load_error",
                 "grounding_score": None,
                 "latency_ms": None,
-                "backend": "mock",
+                "backend": (
+                    "live"
+                    if os.environ.get("USE_BEDROCK", "").lower() == "true"
+                    else "mock"
+                ),
             })
             load_errors.append({"log_id": log_id, "error": str(exc)})
 
     report = calculate_metrics(rows)
+    is_live = os.environ.get("USE_BEDROCK", "").lower() == "true"
     report.update({
         "status": "completed",
         "labeled_logs": len(labels),
@@ -206,6 +232,9 @@ def run_evaluation() -> dict[str, Any]:
         "load_errors": load_errors,
         "results": rows,
         "message": (
+            "This run uses a live Bedrock backend. Metrics measure "
+            "model diagnostic quality."
+            if is_live else
             "This run uses a scripted unknown-only mock. Metrics measure "
             "harness behavior, not LLM diagnostic quality."
         ),

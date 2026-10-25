@@ -4,12 +4,17 @@
 from __future__ import annotations
 
 import json
-import re
 import time
 from typing import Any
 
-from triage.llm import LLMClient, LLMResponse
-from triage.schemas import ProcessedLog, RunOutcome, TriageRun, SafetyLimits
+from triage.llm import BedrockLLMClient, LLMClient, LLMResponse
+from triage.schemas import (
+    EvalBackend,
+    ProcessedLog,
+    RunOutcome,
+    TriageRun,
+    SafetyLimits,
+)
 from triage.validate import validate_triage_output
 
 
@@ -66,12 +71,12 @@ class TriageAgent:
             if len(pattern) > self.limits.max_search_pattern_chars:
                 raise ValueError("pattern exceeds configured length limit")
 
-            # stdlib re has no hard timeout. Pattern length and result count
-            # are bounded, but this is not complete ReDoS protection.
-            compiled = re.compile(pattern, re.IGNORECASE)
+            # Treat model-supplied patterns as literals. The stdlib regex
+            # engine cannot reliably interrupt a pathological expression.
+            needle = pattern.casefold()
             matches = []
             for line in processed.lines:
-                if compiled.search(_line_text(line)):
+                if needle in _line_text(line).casefold():
                     matches.append({
                         "line_no": _line_no(line),
                         "text": _line_text(line),
@@ -99,105 +104,151 @@ class TriageAgent:
         raise ValueError(f"Unknown tool: {name}")
 
     def run(self, processed: ProcessedLog) -> TriageRun:
-        start = time.monotonic()
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": json.dumps({
-                    "log_id": processed.log_id,
-                    "metadata": processed.meta.model_dump(mode="json"),
-                    "window": [
-                        {"line_no": _line_no(line), "text": _line_text(line)}
-                        for line in processed.window
-                    ],
-                }),
-            },
-        ]
+        """Compatibility wrapper: delegates to the shared ``run_triage`` pipeline."""
+        return run_triage(self, processed)
 
-        tool_calls_used = 0
-        deadline = start + self.limits.triage_timeout_s
 
-        while time.monotonic() < deadline:
-            try:
-                response: LLMResponse = self.llm.complete(
-                    messages,
-                    self._tools(),
-                )
-            except Exception:
-                return TriageRun(
-                    log_id=processed.log_id,
-                    outcome=RunOutcome.llm_error,
-                    result=None,
-                    tool_call_count=tool_calls_used,
-                    backend="mock",
-                    latency_ms=int((time.monotonic() - start) * 1000),
-                )
+def _backend_for(llm: LLMClient) -> EvalBackend:
+    """Return the eval backend label based on the concrete LLM client type."""
+    if isinstance(llm, BedrockLLMClient):
+        return EvalBackend.live
+    return EvalBackend.mock
 
-            if response.tool_calls:
-                if tool_calls_used + len(response.tool_calls) > self.limits.max_tool_calls:
+
+def run_triage(
+    agent: TriageAgent,
+    processed: ProcessedLog,
+) -> TriageRun:
+    """Shared triage pipeline used by evaluation scripts and cloud handlers.
+
+    Extracted from ``TriageAgent.run`` so the same core logic can be invoked
+    locally or by a future AWS Lambda worker without instantiating the agent
+    class directly.  Core logic is independent of AWS.
+    """
+    start = time.monotonic()
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": json.dumps({
+                "log_id": processed.log_id,
+                "metadata": processed.meta.model_dump(mode="json"),
+                "window": [
+                    {"line_no": _line_no(line), "text": _line_text(line)}
+                    for line in processed.window
+                ],
+            }),
+        },
+    ]
+
+    llm = agent.llm
+    limits = agent.limits
+    backend = _backend_for(llm)
+    tool_calls_used = 0
+    accumulated_usage: dict[str, int] | None = None
+    model_id: str | None = None
+    deadline = start + limits.triage_timeout_s
+
+    while time.monotonic() < deadline:
+        try:
+            response: LLMResponse = llm.complete(
+                messages,
+                agent._tools(),
+            )
+        except Exception:
+            return TriageRun(
+                log_id=processed.log_id,
+                outcome=RunOutcome.llm_error,
+                result=None,
+                tool_call_count=tool_calls_used,
+                backend=backend,
+                latency_ms=int((time.monotonic() - start) * 1000),
+                token_usage=accumulated_usage,
+                model_id=model_id,
+            )
+
+        if response.usage:
+            accumulated_usage = response.usage
+        if response.model_id:
+            model_id = response.model_id
+
+        if response.tool_calls:
+            for call in response.tool_calls:
+                tool_calls_used += 1
+                if tool_calls_used > limits.max_tool_calls:
                     return TriageRun(
                         log_id=processed.log_id,
                         outcome=RunOutcome.tool_limit,
                         result=None,
                         tool_call_count=tool_calls_used,
-                        backend="mock",
+                        backend=backend,
                         latency_ms=int((time.monotonic() - start) * 1000),
+                        token_usage=accumulated_usage,
+                        model_id=model_id,
                     )
+                try:
+                    name = call["name"]
+                    arguments = call.get("arguments", {})
+                    if not isinstance(arguments, dict):
+                        raise ValueError("tool arguments must be an object")
+                    result = agent._execute_tool(name, arguments, processed)
+                except Exception as exc:
+                    result = {"error": str(exc)}
 
-                for call in response.tool_calls:
-                    try:
-                        name = call["name"]
-                        arguments = call.get("arguments", {})
-                        if not isinstance(arguments, dict):
-                            raise ValueError("tool arguments must be an object")
-                        result = self._execute_tool(name, arguments, processed)
-                    except Exception as exc:
-                        result = {"error": str(exc)}
+                call_record = {"name": call["name"], "arguments": arguments}
+                if call.get("tool_use_id"):
+                    call_record["tool_use_id"] = call["tool_use_id"]
+                messages.append({
+                    "role": "assistant",
+                    "content": json.dumps(call_record),
+                })
+                tool_msg: dict[str, Any] = {
+                    "role": "tool",
+                    "content": json.dumps(result),
+                }
+                if call.get("tool_use_id"):
+                    tool_msg["tool_use_id"] = call["tool_use_id"]
+                messages.append(tool_msg)
+            continue
 
-                    tool_calls_used += 1
-                    messages.append({
-                        "role": "assistant",
-                        "content": json.dumps(call),
-                    })
-                    messages.append({
-                        "role": "tool",
-                        "content": json.dumps(result),
-                    })
-                continue
-
-            if response.content is None:
-                return TriageRun(
-                    log_id=processed.log_id,
-                    outcome=RunOutcome.invalid_output,
-                    result=None,
-                    tool_call_count=tool_calls_used,
-                    backend="mock",
-                    latency_ms=int((time.monotonic() - start) * 1000),
-                )
-
-            report = validate_triage_output(response.content, processed.lines)
-            outcome_by_status = {
-                "ok": RunOutcome.ok,
-                "ungrounded": RunOutcome.ungrounded,
-                "invalid_output": RunOutcome.invalid_output,
-            }
-            outcome = outcome_by_status[report.status]
-
+        if response.content is None:
             return TriageRun(
                 log_id=processed.log_id,
-                outcome=outcome,
-                result=report.result,
+                outcome=RunOutcome.invalid_output,
+                result=None,
                 tool_call_count=tool_calls_used,
-                backend="mock",
+                backend=backend,
                 latency_ms=int((time.monotonic() - start) * 1000),
+                token_usage=accumulated_usage,
+                model_id=model_id,
             )
+
+        report = validate_triage_output(response.content, processed.lines)
+        outcome_by_status = {
+            "ok": RunOutcome.ok,
+            "ungrounded": RunOutcome.ungrounded,
+            "invalid_output": RunOutcome.invalid_output,
+        }
+        outcome = outcome_by_status[report.status]
 
         return TriageRun(
             log_id=processed.log_id,
-            outcome=RunOutcome.timeout,
-            result=None,
+            outcome=outcome,
+            result=report.result,
             tool_call_count=tool_calls_used,
-            backend="mock",
+            backend=backend,
             latency_ms=int((time.monotonic() - start) * 1000),
+            token_usage=accumulated_usage,
+            model_id=model_id,
         )
+
+    return TriageRun(
+        log_id=processed.log_id,
+        outcome=RunOutcome.timeout,
+        result=None,
+        tool_call_count=tool_calls_used,
+        backend=backend,
+        latency_ms=int((time.monotonic() - start) * 1000),
+        token_usage=accumulated_usage,
+        model_id=model_id,
+    )

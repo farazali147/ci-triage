@@ -72,6 +72,22 @@ def test_agent_enforces_tool_call_limit():
 
     assert run.outcome == RunOutcome.tool_limit
     assert run.result is None
+    assert run.tool_call_count == 6
+
+
+def test_search_tool_uses_case_insensitive_literal_matching():
+    processed = sample_log()
+    llm = MockLLMClient([
+        LLMResponse(tool_calls=(
+            {"name": "search_log", "arguments": {"pattern": "AssertionError"}},
+        )),
+        LLMResponse(content=valid_json()),
+    ])
+
+    run = TriageAgent(llm).run(processed)
+
+    assert run.outcome == RunOutcome.ok
+    assert llm.calls == 2
 
 
 def test_agent_distinguishes_ungrounded_output():

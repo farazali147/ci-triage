@@ -2,11 +2,21 @@
 from triage.preprocess import fingerprint, normalize_error_signature
 
 
-def test_same_error_with_different_numbers_has_same_fingerprint():
+def test_build_numbers_are_normalized_but_meaningful_values_are_preserved():
     first = "Build 123 failed: expected 4 but got 5"
     second = "Build 987 failed: expected 4 but got 5"
 
     assert fingerprint(first) == fingerprint(second)
+
+
+def test_different_exit_codes_do_not_collapse():
+    assert fingerprint("process exited with code 1") != fingerprint(
+        "process exited with code 2"
+    )
+
+
+def test_different_http_statuses_do_not_collapse():
+    assert fingerprint("HTTP status 404") != fingerprint("HTTP status 500")
 
 
 def test_hex_hashes_are_normalized():

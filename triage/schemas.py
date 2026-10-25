@@ -129,6 +129,8 @@ class TriageRun(BaseModel):
     tool_call_count: int = Field(default=0, ge=0)
     backend: EvalBackend = EvalBackend.mock
     latency_ms: float | None = Field(default=None, ge=0)
+    token_usage: dict[str, int] | None = Field(default=None)
+    model_id: str | None = Field(default=None)
 
     @model_validator(mode="after")
     def outcome_matches_result(self) -> Self:

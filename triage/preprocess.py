@@ -223,7 +223,12 @@ _TIMESTAMP_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}"
     r"(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"
 )
-_NUMBER_RE = re.compile(r"\b\d+\b")
+_VOLATILE_NUMBER_RE = re.compile(
+    r"(?i)\b("
+    r"build(?:\s+number)?|run|attempt|retry|job|"
+    r"line(?:\s+number)?|pid|process(?:\s+id)?"
+    r")\s*[#:=-]?\s*\d+\b"
+)
 _WINDOWS_PATH_RE = re.compile(
     r"\b[A-Za-z]:\\(?:[^\\\s:]+\\)*[^\\\s:]*"
 )
@@ -236,8 +241,8 @@ def normalize_error_signature(error: str) -> str:
     """Normalize common variable values in an error signature.
 
     The order matters: UUIDs, timestamps, hashes and paths are normalized
-    before standalone numbers. This is heuristic, so different errors can
-    occasionally collapse to the same signature.
+    before clearly contextual volatile numbers. Meaningful status, exit, and
+    error codes are intentionally preserved.
     """
     if not isinstance(error, str):
         raise TypeError("error must be a string")
@@ -249,7 +254,10 @@ def normalize_error_signature(error: str) -> str:
     text = _WINDOWS_PATH_RE.sub("<PATH>", text)
     text = _UNIX_PATH_RE.sub("<PATH>", text)
     text = _HEX_HASH_RE.sub("<HASH>", text)
-    text = _NUMBER_RE.sub("<N>", text)
+    text = _VOLATILE_NUMBER_RE.sub(
+        lambda match: f"{match.group(1)} <N>",
+        text,
+    )
     text = " ".join(text.lower().split())
     return text
 

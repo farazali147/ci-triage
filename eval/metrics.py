@@ -31,7 +31,8 @@ def calculate_metrics(
       log_id, gold_category, outcome, predicted_category (nullable),
       grounding_score (nullable), latency_ms (nullable), backend
 
-    Accuracy denominator: every row supplied to this function.
+    Accuracy denominator: every row supplied to this function. ``coverage``
+    separately reports the share of rows with a successful, valid result.
     Grounding denominator: only rows with a numeric grounding score.
     """
     rows = list(rows)
@@ -72,6 +73,14 @@ def calculate_metrics(
             "correct": correct,
             "total": total,
             "accuracy": correct / total if total else None,
+        },
+        "coverage": {
+            "successful_runs": sum(row.get("outcome") == "ok" for row in rows),
+            "total": total,
+            "success_rate": (
+                sum(row.get("outcome") == "ok" for row in rows) / total
+                if total else None
+            ),
         },
         "outcome_counts": outcome_counts,
         "failure_count": sum(
