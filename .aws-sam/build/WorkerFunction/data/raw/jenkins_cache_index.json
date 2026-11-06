@@ -1,0 +1,7 @@
+{
+  "http://localhost:8080/job/CI-CD%20Demo%20using%20jenkins": {
+    "build_number": 3,
+    "log_file": "job_CI-CD_20Demo_20using_20jenkins-build-3.log",
+    "meta_file": "job_CI-CD_20Demo_20using_20jenkins-build-3.meta.json"
+  }
+}

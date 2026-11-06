@@ -152,7 +152,7 @@ def test_bedrock_client_default_region(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
     monkeypatch.delenv("AWS_REGION", raising=False)
     client = BedrockLLMClient(model_id="test-model")
-    assert client.region_name == "us-east-1"
+    assert client.region_name == "ap-south-1"
 
 
 # ---------------------------------------------------------------------------

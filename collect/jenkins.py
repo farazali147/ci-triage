@@ -153,7 +153,7 @@ def collect_latest_failed_build(
     meta_path = cache / f"{base_name}.meta.json"
 
     # The build may already exist even if the index was missing.
-    if log_path.is_file() and meta_path.is_file():
+    if not force_refresh and log_path.is_file() and meta_path.is_file():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             if (

@@ -62,12 +62,14 @@ class BedrockLLMClient:
         model_id: str | None = None,
         region_name: str | None = None,
         client: Any = None,
+        max_output_tokens: int = 1_000,
     ) -> None:
         self.model_id = model_id or os.environ.get("BEDROCK_MODEL_ID", "")
         self.region_name = region_name or os.environ.get(
-            "AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "us-east-1")
+            "AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "ap-south-1")
         )
         self._client = client
+        self.max_output_tokens = max(1, min(max_output_tokens, 4_000))
         self._last_usage: dict[str, int] | None = None
         self._last_model_id: str | None = None
 
@@ -75,8 +77,17 @@ class BedrockLLMClient:
     def client(self) -> Any:
         if self._client is None:
             import boto3
+            from botocore.config import Config
 
-            self._client = boto3.client("bedrock-runtime", region_name=self.region_name)
+            self._client = boto3.client(
+                "bedrock-runtime",
+                region_name=self.region_name,
+                config=Config(
+                    connect_timeout=5,
+                    read_timeout=20,
+                    retries={"mode": "standard", "max_attempts": 2},
+                ),
+            )
         return self._client
 
     def _generate_tool_use_id(self) -> str:
@@ -214,5 +225,9 @@ class BedrockLLMClient:
             request["system"] = system_blocks
         if tool_config:
             request["toolConfig"] = tool_config
+        request["inferenceConfig"] = {
+            "maxTokens": self.max_output_tokens,
+            "temperature": 0.1,
+        }
         response = self.client.converse(**request)
         return self._from_bedrock_response(response)

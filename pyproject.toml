@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["triage*"]
+include = ["triage*", "collect*", "eval*", "service*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

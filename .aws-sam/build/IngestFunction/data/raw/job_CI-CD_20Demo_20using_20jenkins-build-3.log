@@ -1,0 +1,41 @@
+Started by user faraz ali
+[Pipeline] Start of Pipeline
+[Pipeline] node
+Running on Jenkins in /var/jenkins_home/workspace/CI-CD Demo using jenkins
+[Pipeline] {
+[Pipeline] stage
+[Pipeline] { (Build)
+[Pipeline] echo
+Starting CI build...
+[Pipeline] echo
+Compiling application...
+[Pipeline] echo
+Build completed successfully.
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] stage
+[Pipeline] { (Test)
+[Pipeline] echo
+Running unit tests...
+[Pipeline] echo
+Testing UserService...
+[Pipeline] echo
+Simulating a test failure...
+[Pipeline] error
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] stage
+[Pipeline] { (Declarative: Post Actions)
+[Pipeline] echo
+Build Number: 3
+[Pipeline] echo
+Build URL: http://localhost:8080/job/CI-CD%20Demo%20using%20jenkins/3/
+[Pipeline] echo
+Build Result: FAILURE
+[Pipeline] }
+[Pipeline] // stage
+[Pipeline] }
+[Pipeline] // node
+[Pipeline] End of Pipeline
+ERROR: TestUserService failed: Expected HTTP 200, received HTTP 500
+Finished: FAILURE

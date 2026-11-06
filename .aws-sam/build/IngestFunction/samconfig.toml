@@ -1,0 +1,11 @@
+version = 0.1
+
+[default]
+[default.deploy]
+[default.deploy.parameters]
+stack_name = "ci-failure-triage-dev"
+region = "ap-south-1"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+parameter_overrides = "WebhookSecretParameter=/ci-triage/dev/hmac-secret BedrockModelId=apac.amazon.nova-lite-v1:0"

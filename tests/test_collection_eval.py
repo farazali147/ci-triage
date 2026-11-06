@@ -1,5 +1,6 @@
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -112,6 +113,41 @@ def test_jenkins_collects_and_caches_synthetic_build(tmp_path, monkeypatch):
     assert len(calls) == 2  # API + console only; cache avoids later requests
     assert (tmp_path / "job_synthetic-build-7.log").exists()
     assert (tmp_path / "job_synthetic-build-7.meta.json").exists()
+
+
+def test_jenkins_force_refresh_retrieves_latest_console_text(tmp_path, monkeypatch):
+    job_url = "https://jenkins.example.test/job/synthetic"
+    api_payload = {
+        "name": "synthetic",
+        "lastFailedBuild": {
+            "number": 7,
+            "url": job_url + "/7/",
+            "result": "FAILURE",
+        },
+    }
+    calls = []
+    logs = iter([b"old log\n", b"latest log\n"])
+
+    def fake_get(url, timeout_s, max_bytes):
+        calls.append(url)
+        if url.endswith("/api/json?tree=name,url,lastFailedBuild[number,url,timestamp,result]"):
+            return json.dumps(api_payload).encode("utf-8")
+        if url.endswith("/7/consoleText"):
+            return next(logs)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(jenkins, "_get", fake_get)
+    monkeypatch.setattr(jenkins.time, "sleep", lambda _: None)
+
+    jenkins.collect_latest_failed_build(job_url, tmp_path, min_request_interval_s=0)
+    refreshed = jenkins.collect_latest_failed_build(
+        job_url, tmp_path, min_request_interval_s=0, force_refresh=True
+    )
+
+    assert refreshed["status"] == "collected"
+    assert refreshed["cached"] is False
+    assert Path(refreshed["log_path"]).read_text(encoding="utf-8") == "latest log\n"
+    assert len(calls) == 4
 
 
 def test_jenkins_handles_job_without_failed_build(tmp_path, monkeypatch):
