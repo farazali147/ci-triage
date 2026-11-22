@@ -40,6 +40,9 @@ _SECRET_ASSIGNMENT_RE = re.compile(
     r"(?i)\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[=:]\s*\S+"
 )
 _GITHUB_TOKEN_RE = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")
+_SLACK_WEBHOOK_RE = re.compile(
+    r"https://hooks\.slack(?:-gov)?\.com/services/[A-Za-z0-9/_-]+",
+)
 
 
 class LogLimitError(ValueError):
@@ -54,6 +57,7 @@ def clean_ansi(text: str) -> str:
 def redact_secrets(text: str) -> str:
     """Mask known credential shapes. Not a complete secret detector."""
     redacted = _AWS_ACCESS_KEY_RE.sub("[REDACTED_AWS_KEY]", text)
+    redacted = _SLACK_WEBHOOK_RE.sub("[REDACTED_SLACK_WEBHOOK]", redacted)
     redacted = _GITHUB_TOKEN_RE.sub("[REDACTED_TOKEN]", redacted)
     redacted = _BEARER_RE.sub("Bearer [REDACTED_BEARER]", redacted)
     redacted = _AUTHORIZATION_RE.sub("Authorization: [REDACTED_AUTH]", redacted)

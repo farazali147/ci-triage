@@ -1,23 +1,35 @@
+# AWS SAM generated files
+.aws-sam/
 
 # Python
+.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.venv/
-*.egg-info/
 
-# Environment and credentials
+# Environment secrets
 .env
 .env.*
 !.env.example
 
-# Local CI data and evaluation output
+# Documentation and local context
+docs/
+README.md
+*.md
+.agents/
+.codex/
+.cursor/
+.vscode/
+
+# Local data, credentials, and generated evaluation output
+.aws/
 data/raw/
 data/gold/
 eval/last_report.json
-
-# Editor and operating system
-.cursor/
-.vscode/
-.DS_Store
-Thumbs.db
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+credentials
+*.egg-info/

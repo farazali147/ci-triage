@@ -156,3 +156,10 @@ def test_default_limits_match_schema_constants() -> None:
     raw = "ok"
     processed = preprocess_log(raw, _meta(), "job-9")
     assert processed.lines[0].line_no == 1
+
+
+def test_slack_webhook_url_is_redacted() -> None:
+    url = "https://hooks.slack.com/services/T000/B000/secret-value"
+    redacted = redact_secrets(url)
+    assert "secret-value" not in redacted
+    assert "[REDACTED_SLACK_WEBHOOK]" in redacted

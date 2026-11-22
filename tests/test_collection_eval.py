@@ -50,6 +50,38 @@ def test_metrics_empty_input_does_not_divide_by_zero():
     assert report["evidence_grounding"]["mean_score"] is None
 
 
+def test_metrics_reports_completed_valid_and_unknown_separately():
+    rows = [
+        {
+            "log_id": "a",
+            "gold_category": "unknown",
+            "predicted_category": "unknown",
+            "outcome": "ok",
+            "grounding_score": None,
+            "latency_ms": 1,
+            "backend": "mock",
+            "acceptable_alternatives": [],
+        },
+        {
+            "log_id": "b",
+            "gold_category": "test_failure",
+            "predicted_category": None,
+            "outcome": "llm_error",
+            "grounding_score": None,
+            "latency_ms": 2,
+            "backend": "mock",
+            "acceptable_alternatives": [],
+        },
+    ]
+    report = calculate_metrics(rows)
+    assert report["pass_at_1"]["accuracy"] == 0.5
+    assert report["completed_valid_accuracy"]["correct"] == 1
+    assert report["completed_valid_accuracy"]["total"] == 1
+    assert report["unknown_abstain"]["correct"] == 1
+    assert report["unknown_abstain"]["total"] == 1
+    assert report["known_case_abstentions"]["count"] == 0
+
+
 def test_metrics_does_not_claim_model_quality_for_mock():
     report = calculate_metrics([
         {

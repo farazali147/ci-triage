@@ -5,12 +5,37 @@ from __future__ import annotations
 import json
 import os
 import time
+import math
+from decimal import Decimal
 from typing import Any
 
 import boto3
 from botocore.exceptions import ClientError
 
 from service.contracts import QueueMessage
+
+
+def dynamodb_safe(value: Any) -> Any:
+    """Convert floats recursively to DynamoDB-compatible Decimal values."""
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Non-finite float values are not supported by DynamoDB")
+        return Decimal(str(value))
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("Non-finite Decimal values are not supported by DynamoDB")
+        return value
+    if isinstance(value, dict):
+        return {key: dynamodb_safe(nested) for key, nested in value.items()}
+    if isinstance(value, list):
+        return [dynamodb_safe(nested) for nested in value]
+    if isinstance(value, tuple):
+        return [dynamodb_safe(nested) for nested in value]
+    if isinstance(value, set):
+        return {dynamodb_safe(nested) for nested in value}
+    if isinstance(value, frozenset):
+        return {dynamodb_safe(nested) for nested in value}
+    return value
 
 
 class SsmSecretStore:
@@ -53,7 +78,7 @@ class DynamoRunStore:
     def claim(self, run_id: str, item: dict[str, Any]) -> bool:
         try:
             self.table.put_item(
-                Item={"run_id": run_id, **item},
+                Item=dynamodb_safe({"run_id": run_id, **item}),
                 ConditionExpression="attribute_not_exists(run_id)",
             )
             return True
@@ -72,11 +97,11 @@ class DynamoRunStore:
                             "#attempts": "attempts",
                         },
                         ExpressionAttributeValues={
-                            ":queued": "queued",
-                            ":queue_error": "queue_error",
-                            ":lease": item["publish_lease_expires_at_epoch"],
-                            ":attempts": item.get("attempts", 0),
-                            ":now": item["created_at_epoch"],
+                            ":queued": dynamodb_safe("queued"),
+                            ":queue_error": dynamodb_safe("queue_error"),
+                            ":lease": dynamodb_safe(item["publish_lease_expires_at_epoch"]),
+                            ":attempts": dynamodb_safe(item.get("attempts", 0)),
+                            ":now": dynamodb_safe(item["created_at_epoch"]),
                         },
                         ConditionExpression=(
                             "#status = :queue_error OR "
@@ -108,12 +133,12 @@ class DynamoRunStore:
                     "#attempts": "attempts",
                 },
                 ExpressionAttributeValues={
-                    ":processing": "processing",
-                    ":completed": "completed",
-                    ":now": now,
-                    ":lease": now + lease_seconds,
-                    ":zero": 0,
-                    ":one": 1,
+                    ":processing": dynamodb_safe("processing"),
+                    ":completed": dynamodb_safe("completed"),
+                    ":now": dynamodb_safe(now),
+                    ":lease": dynamodb_safe(now + lease_seconds),
+                    ":zero": dynamodb_safe(0),
+                    ":one": dynamodb_safe(1),
                 },
                 ConditionExpression=(
                     "attribute_exists(run_id) AND "
@@ -134,7 +159,8 @@ class DynamoRunStore:
             return
         names = {f"#k{i}": key for i, key in enumerate(values)}
         expression_values = {
-            f":v{i}": value for i, value in enumerate(values.values())
+            f":v{i}": dynamodb_safe(value)
+            for i, value in enumerate(values.values())
         }
         expression = "SET " + ", ".join(
             f"#k{i} = :v{i}" for i in range(len(values))
@@ -154,7 +180,8 @@ class DynamoRunStore:
             return True
         names = {f"#k{i}": key for i, key in enumerate(values)}
         expression_values = {
-            f":v{i}": value for i, value in enumerate(values.values())
+            f":v{i}": dynamodb_safe(value)
+            for i, value in enumerate(values.values())
         }
         names["#status"] = "status"
         names["#started"] = "started_at_epoch"

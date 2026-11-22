@@ -1,4 +1,4 @@
-AWSTemplateFormatVersion: '2010-09-09'
+AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: CI failure triage pipeline for ap-south-1
 
@@ -6,6 +6,13 @@ Parameters:
   WebhookSecretParameter:
     Type: String
     Default: /ci-triage/dev/hmac-secret
+  SlackNotificationsEnabled:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+  SlackWebhookSecretParameter:
+    Type: String
+    Default: /ci-triage/dev/slack-webhook-url
   BedrockModelId:
     Type: String
     Default: apac.amazon.nova-lite-v1:0
@@ -17,7 +24,7 @@ Parameters:
     Default: arn:aws:bedrock:ap-southeast-2::foundation-model/amazon.nova-lite-v1:0,arn:aws:bedrock:ap-northeast-1::foundation-model/amazon.nova-lite-v1:0,arn:aws:bedrock:ap-south-1::foundation-model/amazon.nova-lite-v1:0,arn:aws:bedrock:ap-northeast-2::foundation-model/amazon.nova-lite-v1:0,arn:aws:bedrock:ap-southeast-1::foundation-model/amazon.nova-lite-v1:0,arn:aws:bedrock:ap-northeast-3::foundation-model/amazon.nova-lite-v1:0
   JenkinsAllowedHosts:
     Type: String
-    Default: ''
+    Default: ""
 
 Globals:
   Function:
@@ -35,6 +42,8 @@ Resources:
     UpdateReplacePolicy: Retain
     DeletionPolicy: Retain
     Properties:
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
         - AttributeName: run_id
@@ -73,14 +82,14 @@ Resources:
     Properties:
       Bucket: !Ref RawLogBucket
       PolicyDocument:
-        Version: '2012-10-17'
+        Version: "2012-10-17"
         Statement:
           - Sid: DenyInsecureTransport
             Effect: Deny
-            Principal: '*'
-            Action: 's3:*'
+            Principal: "*"
+            Action: "s3:*"
             Resource:
-              - !Sub '${RawLogBucket.Arn}/*'
+              - !Sub "${RawLogBucket.Arn}/*"
               - !GetAtt RawLogBucket.Arn
             Condition:
               Bool:
@@ -102,6 +111,12 @@ Resources:
         deadLetterTargetArn: !GetAtt TriageDlq.Arn
         maxReceiveCount: 3
 
+  SlackNotifierDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
   TriageHttpApi:
     Type: AWS::ApiGatewayV2::Api
     Properties:
@@ -112,7 +127,7 @@ Resources:
     Type: AWS::ApiGatewayV2::Stage
     Properties:
       ApiId: !Ref TriageHttpApi
-      StageName: '$default'
+      StageName: "$default"
       AutoDeploy: true
       DefaultRouteSettings:
         ThrottlingRateLimit: 5
@@ -150,14 +165,14 @@ Resources:
       ApiId: !Ref TriageHttpApi
       IntegrationType: AWS_PROXY
       IntegrationUri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${IngestFunction.Arn}/invocations
-      PayloadFormatVersion: '2.0'
+      PayloadFormatVersion: "2.0"
       TimeoutInMillis: 10000
 
   IngestApiRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
       ApiId: !Ref TriageHttpApi
-      RouteKey: 'POST /webhook/jenkins'
+      RouteKey: "POST /webhook/jenkins"
       Target: !Sub integrations/${IngestApiIntegration}
 
   IngestApiPermission:
@@ -175,7 +190,6 @@ Resources:
       Handler: service.worker.handler
       MemorySize: 1024
       Timeout: 90
-      ReservedConcurrentExecutions: 2
       Policies:
         - Statement:
             - Effect: Allow
@@ -192,7 +206,7 @@ Resources:
               Resource: !GetAtt TriageQueue.Arn
             - Effect: Allow
               Action: s3:PutObject
-              Resource: !Sub '${RawLogBucket.Arn}/raw/*'
+              Resource: !Sub "${RawLogBucket.Arn}/raw/*"
             - Effect: Allow
               Action: bedrock:InvokeModel
               Resource:
@@ -214,8 +228,50 @@ Resources:
           Properties:
             Queue: !GetAtt TriageQueue.Arn
             BatchSize: 1
+            ScalingConfig:
+              MaximumConcurrency: 2
             FunctionResponseTypes:
               - ReportBatchItemFailures
+
+  SlackNotifierFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: service.slack_notifier.handler
+      MemorySize: 256
+      Timeout: 15
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SlackWebhookSecretParameter}
+            - Effect: Allow
+              Action:
+                - dynamodb:UpdateItem
+              Resource: !GetAtt TriageTable.Arn
+      Environment:
+        Variables:
+          RUN_TABLE_NAME: !Ref TriageTable
+          SLACK_WEBHOOK_PARAMETER: !Ref SlackWebhookSecretParameter
+          SLACK_NOTIFICATIONS_ENABLED: !Ref SlackNotificationsEnabled
+          JENKINS_ALLOWED_HOSTS: !Ref JenkinsAllowedHosts
+      Events:
+        TriageCompleted:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt TriageTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 10
+            MaximumRetryAttempts: 2
+            MaximumRecordAgeInSeconds: 86400
+            BisectBatchOnFunctionError: false
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["MODIFY"],"dynamodb":{"NewImage":{"status":{"S":["completed"]}}}}'
+            DestinationConfig:
+              OnFailure:
+                Type: SQS
+                Destination: !GetAtt SlackNotifierDlq.Arn
 
   IngestLogGroup:
     Type: AWS::Logs::LogGroup
@@ -227,6 +283,12 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub /aws/lambda/${WorkerFunction}
+      RetentionInDays: 14
+
+  SlackNotifierLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${SlackNotifierFunction}
       RetentionInDays: 14
 
   DlqAlarm:

@@ -109,6 +109,32 @@ def test_agent_distinguishes_invalid_output():
     assert run.result is None
 
 
+def test_unknown_and_malformed_tool_calls_are_safe():
+    llm = MockLLMClient([
+        LLMResponse(tool_calls=(
+            {"name": "unknown_tool", "arguments": {"pattern": "anything"}},
+        )),
+        LLMResponse(content="{not valid json"),
+    ])
+    run = TriageAgent(llm).run(sample_log())
+
+    assert run.outcome == RunOutcome.invalid_output
+    assert run.result is None
+    assert llm.calls == 2
+
+
+def test_malformed_read_lines_arguments_are_reported_not_executed():
+    llm = MockLLMClient([
+        LLMResponse(tool_calls=(
+            {"name": "read_lines", "arguments": {"start_line": "1", "end_line": 2}},
+        )),
+        LLMResponse(content="{not valid json"),
+    ])
+    run = TriageAgent(llm).run(sample_log())
+
+    assert run.outcome == RunOutcome.invalid_output
+
+
 def test_agent_handles_llm_exception():
     class BrokenLLM:
         def complete(self, messages, tools):

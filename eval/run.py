@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import time
+import argparse
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -143,6 +145,137 @@ def _grounding_for_result(result: Any, processed: ProcessedLog) -> float | None:
     return sum(item.grounded for item in checks) / len(checks)
 
 
+def _load_phase4a_dataset(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    manifest = _load_json(path)
+    cases: list[dict[str, Any]] = manifest["cases"]
+    for case in cases:
+        log_path = path.parent / case["log"]
+        content = log_path.read_bytes()
+        actual_hash = hashlib.sha256(content).hexdigest()
+        if actual_hash != case["content_hash"]:
+            raise ValueError(f"Content hash mismatch for {case['id']}")
+    return manifest, cases
+
+
+def _phase4a_evidence_metrics(
+    result: Any,
+    processed: ProcessedLog,
+    evidence_lines: list[int],
+) -> tuple[float | None, list[str]]:
+    if result is None or not result.evidence:
+        return None, [] if not evidence_lines else ["missing_evidence"]
+    relevant = 0
+    failures: list[str] = []
+    line_map = {line.line_no: line.text for line in processed.lines}
+    for evidence in result.evidence:
+        line_no = evidence.line_no
+        if line_no not in evidence_lines:
+            failures.append("evidence_outside_labeled_range")
+            continue
+        line_text = line_map.get(line_no)
+        if line_text is None or evidence.quote not in line_text:
+            failures.append("evidence_quote_not_grounded")
+            continue
+        relevant += 1
+    return relevant / len(result.evidence), sorted(set(failures))
+
+
+def run_phase4a_evaluation(dataset_path: Path) -> dict[str, Any]:
+    manifest, cases = _load_phase4a_dataset(dataset_path)
+    rows: list[dict[str, Any]] = []
+    load_errors: list[dict[str, str]] = []
+    splits = manifest["splits"]
+    split_by_id = {
+        case_id: split
+        for split, case_ids in splits.items()
+        for case_id in case_ids
+    }
+
+    for case in sorted(cases, key=lambda item: item["id"]):
+        case_id = case["id"]
+        log_path = dataset_path.parent / case["log"]
+        started = time.monotonic()
+        try:
+            text = log_path.read_text(encoding="utf-8")
+            processed = preprocess_log(
+                raw=text,
+                meta=BuildMeta(
+                    job_name="authored-evaluation",
+                    build_number=1,
+                    result="FAILURE",
+                ),
+                log_id=case_id,
+            )
+            llm = _build_llm_client(processed)
+            run = TriageAgent(llm).run(processed)
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            evidence_score, evidence_failures = _phase4a_evidence_metrics(
+                run.result,
+                processed,
+                case["evidence_lines"],
+            )
+            rows.append({
+                "log_id": case_id,
+                "split": split_by_id.get(case_id),
+                "gold_category": case["expected_category"],
+                "acceptable_alternatives": case.get("acceptable_alternatives", []),
+                "predicted_category": run.result.category.value if run.result else None,
+                "outcome": run.outcome.value,
+                "grounding_score": _grounding_for_result(run.result, processed),
+                "evidence_relevance_score": evidence_score,
+                "evidence_failure_reasons": evidence_failures,
+                "latency_ms": elapsed_ms,
+                "token_usage": run.token_usage,
+                "backend": run.backend,
+            })
+        except Exception as exc:
+            rows.append({
+                "log_id": case_id,
+                "split": split_by_id.get(case_id),
+                "gold_category": case["expected_category"],
+                "acceptable_alternatives": case.get("acceptable_alternatives", []),
+                "predicted_category": None,
+                "outcome": "load_error",
+                "grounding_score": None,
+                "evidence_relevance_score": None,
+                "evidence_failure_reasons": ["load_error"],
+                "latency_ms": None,
+                "token_usage": None,
+                "backend": "live" if os.environ.get("USE_BEDROCK", "").lower() == "true" else "mock",
+            })
+            load_errors.append({"log_id": case_id, "error": str(exc)})
+
+    report = calculate_metrics(rows)
+    is_live = os.environ.get("USE_BEDROCK", "").lower() == "true"
+    report.update({
+        "status": "completed",
+        "dataset": manifest["dataset"],
+        "dataset_source_type": manifest["source_type"],
+        "dataset_provenance": manifest["provenance"],
+        "provider": "live" if is_live else "mock",
+        "split_counts": {
+            split: len(case_ids)
+            for split, case_ids in splits.items()
+        },
+        "labeled_logs": len(cases),
+        "evaluated_rows": len(rows),
+        "load_errors": load_errors,
+        "results": rows,
+        "model_diagnostic_accuracy": "NOT MEASURED" if not is_live else "MEASURED",
+        "cost": "NOT MEASURED",
+        "message": (
+            "This run uses a live Bedrock backend. Metrics measure the provider "
+            "only for successful invocations and are still subject to this small sample."
+            if is_live else
+            "This run uses a scripted unknown-only mock. Model diagnostic accuracy "
+            "is NOT MEASURED / NOT APPLICABLE."
+        ),
+    })
+    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    REPORT_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report
+
+
 def run_evaluation() -> dict[str, Any]:
     if not GOLD_DIR.exists():
         raise FileNotFoundError(f"Gold-label directory not found: {GOLD_DIR}")
@@ -249,8 +382,20 @@ def run_evaluation() -> dict[str, Any]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Run CI triage evaluation")
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=None,
+        help="Optional Phase 4A manifest JSON with separate model-visible logs",
+    )
+    args = parser.parse_args()
     try:
-        report = run_evaluation()
+        report = (
+            run_phase4a_evaluation(args.dataset)
+            if args.dataset
+            else run_evaluation()
+        )
     except Exception as exc:
         print(f"Evaluation could not run: {exc}")
         raise SystemExit(1) from exc

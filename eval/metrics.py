@@ -43,6 +43,28 @@ def calculate_metrics(
         and row.get("outcome") == "ok"
         for row in rows
     )
+    acceptable_correct = sum(
+        (
+            row.get("predicted_category") == row.get("gold_category")
+            or row.get("predicted_category") in row.get("acceptable_alternatives", [])
+        )
+        and row.get("outcome") == "ok"
+        for row in rows
+    )
+    valid_rows = [row for row in rows if row.get("outcome") == "ok" and row.get("predicted_category") is not None]
+    valid_correct = sum(
+        row.get("predicted_category") == row.get("gold_category")
+        or row.get("predicted_category") in row.get("acceptable_alternatives", [])
+        for row in valid_rows
+    )
+    unknown_rows = [row for row in rows if row.get("gold_category") == "unknown"]
+    unknown_abstentions = sum(row.get("predicted_category") == "unknown" and row.get("outcome") == "ok" for row in unknown_rows)
+    known_abstentions = sum(
+        row.get("gold_category") != "unknown"
+        and row.get("predicted_category") == "unknown"
+        and row.get("outcome") == "ok"
+        for row in rows
+    )
 
     outcome_counts: dict[str, int] = {}
     for row in rows:
@@ -59,6 +81,15 @@ def calculate_metrics(
         for row in rows
         if isinstance(row.get("latency_ms"), (int, float))
     ]
+    evidence_values = [
+        float(row["evidence_relevance_score"])
+        for row in rows
+        if isinstance(row.get("evidence_relevance_score"), (int, float))
+    ]
+    evidence_failures = sum(
+        len(row.get("evidence_failure_reasons", []))
+        for row in rows
+    )
 
     backends = sorted({str(row.get("backend", "unknown")) for row in rows})
 
@@ -73,6 +104,25 @@ def calculate_metrics(
             "correct": correct,
             "total": total,
             "accuracy": correct / total if total else None,
+        },
+        "acceptable_category_accuracy": {
+            "correct": acceptable_correct,
+            "total": total,
+            "accuracy": acceptable_correct / total if total else None,
+        },
+        "completed_valid_accuracy": {
+            "correct": valid_correct,
+            "total": len(valid_rows),
+            "accuracy": valid_correct / len(valid_rows) if valid_rows else None,
+        },
+        "unknown_abstain": {
+            "correct": unknown_abstentions,
+            "total": len(unknown_rows),
+            "rate": unknown_abstentions / len(unknown_rows) if unknown_rows else None,
+        },
+        "known_case_abstentions": {
+            "count": known_abstentions,
+            "total_known_cases": total - len(unknown_rows),
         },
         "coverage": {
             "successful_runs": sum(row.get("outcome") == "ok" for row in rows),
@@ -94,6 +144,15 @@ def calculate_metrics(
                 if grounding_values else None
             ),
         },
+        "evidence_relevance": {
+            "scored_runs": len(evidence_values),
+            "mean_score": (
+                sum(evidence_values) / len(evidence_values)
+                if evidence_values else None
+            ),
+            "failure_count": evidence_failures,
+            "rule": "Evidence is relevant only when an exact submitted quote is on a labeled evidence line/range.",
+        },
         "latency_ms": {
             "measured_runs": len(latencies),
             "mean": sum(latencies) / len(latencies) if latencies else None,
@@ -101,7 +160,9 @@ def calculate_metrics(
         "cost": None,
         "notes": [
             "One final prediction per labeled log; no cherry-picking.",
-            "Missing predictions and non-ok outcomes count as incorrect.",
+            "Missing predictions and non-ok outcomes count as incorrect in all-case accuracy.",
+            "Completed-valid accuracy is over outcome=ok rows only.",
+            "Unknown/abstain is reported separately and is a separate denominator.",
             "Cost is null because no live usage/pricing data is supplied.",
         ],
     }

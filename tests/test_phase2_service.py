@@ -3,16 +3,19 @@ import hashlib
 import hmac
 import json
 import threading
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from boto3.dynamodb.types import TypeSerializer
 
 from service.contracts import QueueMessage, run_id_for
+from service.aws_adapters import DynamoRunStore
 from service.fakes import FakeJenkins, FakeQueue, FakeRawLogStore, FakeRunStore, FakeSecretStore
 from service.ingest import handler as ingest_handler
 from service.security import MAX_REQUEST_BYTES, WebhookError, authenticate_event
 from service.worker import handler as worker_handler
-from service.worker import _default_dependencies, _llm, _retrieve
+from service.worker import _default_dependencies, _llm, _retrieve, process_message
 from collect import bridge
 from collect import jenkins
 from service.observability import log_event
@@ -78,6 +81,31 @@ def test_security_rejects_bad_and_stale_signatures() -> None:
         pass
     else:
         raise AssertionError("stale signature accepted")
+
+
+def test_timestamp_replay_window_does_not_claim_nonce_protection() -> None:
+    event = signed_event(payload(), timestamp=1_700_000_001)
+    assert authenticate_event(event, SECRET, now=1_700_000_002)
+    assert authenticate_event(event, SECRET, now=1_700_000_003)
+
+
+def test_malformed_timestamp_and_bad_base64_are_rejected() -> None:
+    bad_timestamp = signed_event(payload())
+    bad_timestamp["headers"]["X-CI-Timestamp"] = "not-an-integer"
+    try:
+        authenticate_event(bad_timestamp, SECRET, now=1_700_000_001)
+    except WebhookError:
+        pass
+    else:
+        raise AssertionError("malformed timestamp accepted")
+
+    bad_base64 = {"body": "%%%", "isBase64Encoded": True, "headers": {}}
+    try:
+        authenticate_event(bad_base64, SECRET, now=1_700_000_001)
+    except WebhookError:
+        pass
+    else:
+        raise AssertionError("malformed base64 accepted")
 
 
 def test_ingest_accepts_duplicate_without_republishing() -> None:
@@ -179,6 +207,94 @@ def test_local_end_to_end_worker_is_idempotent() -> None:
     assert store.items[message.run_id]["status"] == "completed"
     assert len(log_store.objects) == 1
     assert llm.calls == 1
+
+
+def test_worker_result_floats_serialize_through_dynamodb_boundary() -> None:
+    class SerializerTable:
+        def __init__(self) -> None:
+            self.update_calls = []
+            self.serializer = TypeSerializer()
+
+        def update_item(self, **kwargs):
+            kwargs = dict(kwargs)
+            kwargs["ExpressionAttributeValues"] = {
+                key: self.serializer.serialize(value)
+                for key, value in kwargs["ExpressionAttributeValues"].items()
+            }
+            self.update_calls.append(kwargs)
+            return {}
+
+    class SerializerResource:
+        def __init__(self, table):
+            self.table = table
+
+        def Table(self, table_name):
+            return self.table
+
+    table = SerializerTable()
+    store = DynamoRunStore("triage-runs", SerializerResource(table))
+    message = QueueMessage(
+        run_id=run_id_for(payload()["job_url"], 10),
+        job_url=payload()["job_url"],
+        job_name="app",
+        build_number=10,
+        result="FAILURE",
+        enqueued_at_epoch=1_700_000_000,
+    )
+    llm = MockLLMClient([LLMResponse(content=json.dumps({
+        "category": "unknown",
+        "root_cause": "insufficient evidence",
+        "evidence": [],
+        "suggested_fix": "collect more logs",
+        "confidence": 0.1,
+        "is_flaky": False,
+    }))])
+
+    process_message(
+        message,
+        run_store=store,
+        log_store=FakeRawLogStore(),
+        retriever=FakeJenkins("Build started\n"),
+        llm=llm,
+        now=1_700_000_001,
+    )
+
+    completion = table.update_calls[-1]
+    result_map = next(
+        value for key, value in completion["ExpressionAttributeValues"].items()
+        if key.startswith(":v") and value.get("M", {}).get("category")
+    )["M"]
+    assert result_map["confidence"] == {"N": "0.1"}
+    assert result_map["is_flaky"] == {"BOOL": False}
+    assert result_map["evidence"] == {"L": []}
+
+
+def test_dynamodb_boundary_rejects_non_finite_nested_floats() -> None:
+    class RecordingTable:
+        def __init__(self) -> None:
+            self.update_called = False
+
+        def update_item(self, **kwargs):
+            self.update_called = True
+            return {}
+
+    class RecordingResource:
+        def __init__(self, table):
+            self.table = table
+
+        def Table(self, table_name):
+            return self.table
+
+    table = RecordingTable()
+    store = DynamoRunStore("triage-runs", RecordingResource(table))
+
+    with pytest.raises(ValueError, match="Non-finite float values"):
+        store.update_owned(
+            "a" * 64,
+            1_700_000_000,
+            {"result": {"metrics": {"score": float("inf")}}},
+        )
+    assert table.update_called is False
 
 
 def test_functional_mock_smoke_uses_actual_build_3_evidence() -> None:
@@ -476,3 +592,20 @@ def test_template_uses_locked_bedrock_permissions_and_defaults() -> None:
     assert "AWS_REGION: ap-south-1" not in template
     assert template.count("foundation-model/amazon.nova-lite-v1:0") == 6
     assert "apac.amazon.nova-lite-v1:0" in template
+
+
+def test_template_configures_stream_notifier_with_bounded_retry() -> None:
+    template = (Path(__file__).parents[1] / "template.yaml").read_text(
+        encoding="utf-8"
+    )
+    assert "StreamSpecification:" in template
+    assert "StreamViewType: NEW_AND_OLD_IMAGES" in template
+    assert "SlackNotifierFunction:" in template
+    assert "Type: DynamoDB" in template
+    assert "StartingPosition: LATEST" in template
+    assert "MaximumRetryAttempts: 2" in template
+    assert "MaximumRecordAgeInSeconds: 86400" in template
+    assert "SlackNotifierDlq:" in template
+    assert "/ci-triage/dev/slack-webhook-url" in template
+    assert "SLACK_NOTIFICATIONS_ENABLED" in template
+    assert "DynamoDB" not in template.split("SlackNotifierFunction:", 1)[1].split("IngestLogGroup:", 1)[0].split("Policies:", 1)[0]
