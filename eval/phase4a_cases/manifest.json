@@ -1,0 +1,36 @@
+{
+  "dataset": "phase4a-authored-v1",
+  "source_type": "authored",
+  "provenance": "Small synthetic/non-sensitive examples authored for local evaluation.",
+  "dataset_limitations": [
+    "The 13 cases are small, authored, synthetic examples and have not been independently human-reviewed.",
+    "The dev split contains 7 cases; the test split contains 6 cases and has no unknown case.",
+    "The local mock is a scripted unknown-only backend; report metrics are harness diagnostics, not real-model accuracy.",
+    "A 14th unknown case was optional and was not added because it would not improve completion evidence."
+  ],
+  "alternative_label_policy": "Only alternatives explicitly listed on each case are accepted; the global examples are limited to timeout/infrastructure ambiguity and configuration/infrastructure ambiguity.",
+  "acceptable_alternatives": {
+    "timeout": ["infrastructure"],
+    "configuration": ["infrastructure"],
+    "infrastructure": ["timeout"]
+  },
+  "splits": {
+    "dev": ["case-001", "case-003", "case-005", "case-007", "case-009", "case-011", "case-013"],
+    "test": ["case-002", "case-004", "case-006", "case-008", "case-010", "case-012"]
+  },
+  "cases": [
+    {"id":"case-001","log":"case-001.log","content_hash":"9a3c624ac2c927465269165ceb28a9b4b5f021c1211ed6dae97d4bd73cd9fad5","expected_category":"compilation","evidence_lines":[3],"rationale":"An undefined linker reference identifies compilation/linkage failure."},
+    {"id":"case-002","log":"case-002.log","content_hash":"acc47e402ce03e5fad49d585f498b77b2a00b0ba003cb078a76503933fc0077b","expected_category":"compilation","evidence_lines":[2],"rationale":"A source syntax error identifies compilation failure."},
+    {"id":"case-003","log":"case-003.log","content_hash":"17540d6cf583c3be1859bba3a22bf98a833c2a42606982662648507c4bbf3b55","expected_category":"test_failure","evidence_lines":[2,3],"rationale":"A test failure and HTTP assertion identify test failure."},
+    {"id":"case-004","log":"case-004.log","content_hash":"b03831cf97f46b47f3e7cee704f3f37b4269091ba9be4961b3c7f1e2dc8af092","expected_category":"test_failure","evidence_lines":[2,3],"rationale":"A named failed test and assertion identify test failure."},
+    {"id":"case-005","log":"case-005.log","content_hash":"a22b69754b778fa9cf714d2e9b2dfdcaee6f803b11a9f06c674e8bbbbbd0d984","expected_category":"dependency","evidence_lines":[2,3],"rationale":"An unavailable package and dependency resolution failure identify dependency failure."},
+    {"id":"case-006","log":"case-006.log","content_hash":"e31c46c427a8de85d0a4f10f51849a7ed5ba2cd40e24f4439f2f7c7d5508eef4","expected_category":"dependency","evidence_lines":[2,3],"rationale":"An unresolved build artifact identifies dependency failure."},
+    {"id":"case-007","log":"case-007.log","content_hash":"8ace521c8688b82a7fd7e5ec8bfc21e4f045c8c9f20e5f6e1ba9a198e144e8d7","expected_category":"timeout","acceptable_alternatives":["infrastructure"],"evidence_lines":[2,3],"rationale":"No progress and an explicit wait timeout identify timeout."},
+    {"id":"case-008","log":"case-008.log","content_hash":"ceb427315713727a06064d951c9d67ce607f2411ecc6f639011d4d4f7fc311f6","expected_category":"timeout","acceptable_alternatives":["infrastructure"],"evidence_lines":[2,3],"rationale":"A deployment operation timeout identifies timeout."},
+    {"id":"case-009","log":"case-009.log","content_hash":"54e7dc8a6991cd15ed1bf88929b4d6708ed1b439bd2c7425050704ec5df01a14","expected_category":"configuration","evidence_lines":[2,3],"rationale":"A missing required setting identifies configuration failure."},
+    {"id":"case-010","log":"case-010.log","content_hash":"885d0067e4e5e2cf71ab7936091c464d088209221d6396dbf362e0159b287f79","expected_category":"configuration","acceptable_alternatives":["infrastructure"],"evidence_lines":[2,3],"rationale":"Invalid container YAML identifies configuration failure."},
+    {"id":"case-011","log":"case-011.log","content_hash":"eb5d74ffcba752ca64165bdbf112cd155e171e4bed82f6c2c0fe5c6500cd8505","expected_category":"infrastructure","acceptable_alternatives":["timeout"],"evidence_lines":[2,3],"rationale":"A runner is unavailable, identifying infrastructure failure."},
+    {"id":"case-012","log":"case-012.log","content_hash":"cf9836e4a0cb130c022f28194fd5bd6d935974173062b765300ef7166853940a","expected_category":"infrastructure","evidence_lines":[2,3],"rationale":"Runner connection refusal identifies infrastructure failure."},
+    {"id":"case-013","log":"case-013.log","content_hash":"e294267b186bc6f956f5c07ea6d829ff7d16824ed4435773f9a8de0582ad1068","expected_category":"unknown","acceptable_alternatives":[],"evidence_lines":[],"rationale":"No clear failure mechanism is present, so unknown/abstain is honest."}
+  ]
+}

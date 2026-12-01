@@ -32,6 +32,7 @@ class RunOutcome(StrEnum):
 class EvalBackend(StrEnum):
     mock = "mock"
     live = "live"
+    unknown = "unknown"
 
 
 class SafetyLimits(BaseModel):
@@ -123,6 +124,9 @@ class ProcessedLog(BaseModel):
 
 
 class TriageRun(BaseModel):
+    provider: str = "unknown"
+    requested_model_id: str | None = None
+    returned_model_id: str | None = None
     log_id: str = Field(min_length=1)
     outcome: RunOutcome
     result: TriageResult | None = None

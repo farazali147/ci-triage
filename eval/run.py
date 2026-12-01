@@ -20,6 +20,8 @@ from pydantic import ValidationError
 from eval.metrics import calculate_metrics
 from triage.agent import TriageAgent
 from triage.llm import BedrockLLMClient, LLMResponse, MockLLMClient
+from triage.groq import GroqLLMClient
+from triage.gemini import GeminiLLMClient, DEFAULT_MODEL
 from triage.preprocess import LogLimitError, preprocess_log
 from triage.schemas import (
     SAFETY_LIMITS,
@@ -114,7 +116,7 @@ def _scripted_mock_for_log(processed: ProcessedLog) -> MockLLMClient:
     return MockLLMClient([LLMResponse(content=json.dumps(output))])
 
 
-def _build_llm_client(processed: ProcessedLog) -> MockLLMClient | BedrockLLMClient:
+def _build_llm_client(processed: ProcessedLog, provider: str | None = None) -> MockLLMClient | BedrockLLMClient | GroqLLMClient:
     """Build the LLM client based on environment configuration.
 
     Mock mode is the default.  Live Bedrock mode requires explicit opt-in via
@@ -122,6 +124,14 @@ def _build_llm_client(processed: ProcessedLog) -> MockLLMClient | BedrockLLMClie
     ``BEDROCK_MODEL_ID``.  No credentials are hardcoded; Bedrock credentials
     come from the standard AWS credential chain.
     """
+    if provider == 'gemini':
+        if not os.environ.get('GEMINI_API_KEY'):
+            raise ValueError('GEMINI_API_KEY is required for Gemini evaluation')
+        return GeminiLLMClient(lambda: os.environ['GEMINI_API_KEY'], model_id=os.environ.get('GEMINI_MODEL_ID', DEFAULT_MODEL))
+    if provider == 'groq':
+        if not os.environ.get('GROQ_API_KEY'):
+            raise ValueError('GROQ_API_KEY is required for Groq evaluation')
+        return GroqLLMClient(lambda: os.environ['GROQ_API_KEY'], model_id=os.environ.get('GROQ_MODEL_ID', 'openai/gpt-oss-120b'))
     if os.environ.get("USE_BEDROCK", "").lower() == "true":
         model_id = os.environ.get("BEDROCK_MODEL_ID", "")
         if not model_id:
@@ -180,8 +190,25 @@ def _phase4a_evidence_metrics(
     return relevant / len(result.evidence), sorted(set(failures))
 
 
-def run_phase4a_evaluation(dataset_path: Path) -> dict[str, Any]:
+def run_phase4a_evaluation(dataset_path: Path, provider: str | None = None, retry_report: Path | None = None) -> dict[str, Any]:
+    if provider == 'gemini' and not os.environ.get('GEMINI_API_KEY'):
+        raise ValueError('GEMINI_API_KEY is required for Gemini evaluation')
+    if provider == 'groq' and not os.environ.get('GROQ_API_KEY'):
+        raise ValueError('GROQ_API_KEY is required for Groq evaluation')
     manifest, cases = _load_phase4a_dataset(dataset_path)
+    retry_metadata = None
+    if retry_report is not None:
+        if REPORT_PATH.resolve() == retry_report.resolve():
+            raise ValueError('Retry output must differ from the original report')
+        original_bytes = retry_report.read_bytes()
+        original = json.loads(original_bytes)
+        if original.get('provider') != provider or original.get('dataset') != manifest['dataset']:
+            raise ValueError('Retry report provider/dataset mismatch')
+        retry_ids = {row['log_id'] for row in original['results'] if row['outcome'] == 'llm_error'}
+        if not retry_ids or not retry_ids <= {case['id'] for case in cases}:
+            raise ValueError('Retry report has no matching failed cases')
+        cases = [case for case in cases if case['id'] in retry_ids]
+        retry_metadata = {'original_report': retry_report.name, 'original_sha256': hashlib.sha256(original_bytes).hexdigest(), 'selected_case_ids': sorted(retry_ids), 'combined_with_original': False}
     rows: list[dict[str, Any]] = []
     load_errors: list[dict[str, str]] = []
     splits = manifest["splits"]
@@ -191,7 +218,9 @@ def run_phase4a_evaluation(dataset_path: Path) -> dict[str, Any]:
         for case_id in case_ids
     }
 
-    for case in sorted(cases, key=lambda item: item["id"]):
+    for case_index, case in enumerate(sorted(cases, key=lambda item: item["id"])):
+        if retry_report is not None and case_index:
+            time.sleep(5)
         case_id = case["id"]
         log_path = dataset_path.parent / case["log"]
         started = time.monotonic()
@@ -206,7 +235,7 @@ def run_phase4a_evaluation(dataset_path: Path) -> dict[str, Any]:
                 ),
                 log_id=case_id,
             )
-            llm = _build_llm_client(processed)
+            llm = _build_llm_client(processed, provider) if provider else _build_llm_client(processed)
             run = TriageAgent(llm).run(processed)
             elapsed_ms = int((time.monotonic() - started) * 1000)
             evidence_score, evidence_failures = _phase4a_evidence_metrics(
@@ -227,6 +256,12 @@ def run_phase4a_evaluation(dataset_path: Path) -> dict[str, Any]:
                 "latency_ms": elapsed_ms,
                 "token_usage": run.token_usage,
                 "backend": run.backend,
+                "provider": getattr(llm, 'provider', 'unknown'),
+                "model_id": run.model_id,
+                "requested_model_id": run.requested_model_id,
+                "returned_model_id": run.returned_model_id,
+                "provider_diagnostic": llm.diagnostic() if isinstance(llm, GeminiLLMClient) else None,
+                "tool_call_count": run.tool_call_count,
             })
         except Exception as exc:
             rows.append({
@@ -241,30 +276,37 @@ def run_phase4a_evaluation(dataset_path: Path) -> dict[str, Any]:
                 "evidence_failure_reasons": ["load_error"],
                 "latency_ms": None,
                 "token_usage": None,
-                "backend": "live" if os.environ.get("USE_BEDROCK", "").lower() == "true" else "mock",
+                "backend": "live" if provider in {'groq', 'gemini'} or os.environ.get("USE_BEDROCK", "").lower() == "true" else "mock",
+                "provider": provider or ('bedrock' if os.environ.get('USE_BEDROCK', '').lower() == 'true' else 'mock'),
+                "model_id": None,
             })
             load_errors.append({"log_id": case_id, "error": str(exc)})
 
     report = calculate_metrics(rows)
-    is_live = os.environ.get("USE_BEDROCK", "").lower() == "true"
+    is_live = provider in {'groq', 'gemini'} or os.environ.get("USE_BEDROCK", "").lower() == "true"
     report.update({
         "status": "completed",
         "dataset": manifest["dataset"],
+        "run_kind": "failed_case_retry" if retry_metadata else "first_pass",
+        "retry_of": retry_metadata,
         "dataset_source_type": manifest["source_type"],
         "dataset_provenance": manifest["provenance"],
-        "provider": "live" if is_live else "mock",
+        "provider": provider or ('bedrock' if is_live else 'mock'),
+        "requested_model_id": os.environ.get("GEMINI_MODEL_ID", DEFAULT_MODEL) if provider == "gemini" else None,
+        "returned_model_ids": sorted({row["returned_model_id"] for row in rows if row.get("returned_model_id")}),
+        "model_id": os.environ.get("GEMINI_MODEL_ID", DEFAULT_MODEL) if provider == "gemini" else os.environ.get('GROQ_MODEL_ID', 'openai/gpt-oss-120b') if provider == 'groq' else (os.environ.get('BEDROCK_MODEL_ID') if is_live else None),
         "split_counts": {
-            split: len(case_ids)
+            split: sum(case["id"] in case_ids for case in cases)
             for split, case_ids in splits.items()
         },
         "labeled_logs": len(cases),
         "evaluated_rows": len(rows),
         "load_errors": load_errors,
         "results": rows,
-        "model_diagnostic_accuracy": "NOT MEASURED" if not is_live else "MEASURED",
+        "model_diagnostic_accuracy": "MEASURED" if is_live and any(row["outcome"] == "ok" for row in rows) else "NOT MEASURED",
         "cost": "NOT MEASURED",
         "message": (
-            "This run uses a live Bedrock backend. Metrics measure the provider "
+            "This run uses a live model backend. Metrics measure the provider "
             "only for successful invocations and are still subject to this small sample."
             if is_live else
             "This run uses a scripted unknown-only mock. Model diagnostic accuracy "
@@ -382,6 +424,7 @@ def run_evaluation() -> dict[str, Any]:
 
 
 def main() -> None:
+    global REPORT_PATH
     parser = argparse.ArgumentParser(description="Run CI triage evaluation")
     parser.add_argument(
         "--dataset",
@@ -389,10 +432,21 @@ def main() -> None:
         default=None,
         help="Optional Phase 4A manifest JSON with separate model-visible logs",
     )
+    parser.add_argument('--provider', choices=['groq', 'gemini'], default=None, help='Explicitly select a live provider for the authored dataset')
+    parser.add_argument("--retry-report", type=Path, help="Retry only llm_error cases; preserve the original report")
+    parser.add_argument("--output", type=Path, help="Write a new report without overwriting an existing report")
     args = parser.parse_args()
+    if args.retry_report and (not args.output or not args.dataset or not args.provider):
+        parser.error("--retry-report requires --output, --dataset and --provider")
+    if args.output:
+        if args.output.exists():
+            parser.error("Output already exists; choose a new report path")
+        REPORT_PATH = args.output
     try:
+        if args.provider and not args.dataset:
+            raise ValueError('--provider requires --dataset')
         report = (
-            run_phase4a_evaluation(args.dataset)
+            run_phase4a_evaluation(args.dataset, args.provider, args.retry_report)
             if args.dataset
             else run_evaluation()
         )

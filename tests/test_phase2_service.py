@@ -126,6 +126,17 @@ def test_ingest_accepts_duplicate_without_republishing() -> None:
     assert len(queue.messages) == 1
 
 
+@pytest.mark.parametrize("field", ["job_url", "build_url"])
+def test_webhook_rejects_url_userinfo(field: str) -> None:
+    from service.contracts import WebhookPayload
+    from pydantic import ValidationError
+
+    values = {"job_url": "https://jenkins.example/job/a", "build_number": 1}
+    values[field] = "https://user:password@jenkins.example/job/a"
+    with pytest.raises(ValidationError):
+        WebhookPayload.model_validate(values)
+
+
 def test_ingest_rejects_invalid_payload_and_oversized_body() -> None:
     bad = signed_event({"job_url": "not-url", "build_number": 0})
     result = ingest_handler(

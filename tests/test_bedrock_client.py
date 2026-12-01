@@ -394,4 +394,4 @@ def test_mock_client_llm_error() -> None:
 
     run = TriageAgent(BrokenLLM()).run(sample_log())
     assert run.outcome == RunOutcome.llm_error
-    assert run.backend == EvalBackend.mock
+    assert run.backend == EvalBackend.unknown

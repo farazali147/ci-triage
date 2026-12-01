@@ -3,6 +3,22 @@ Transform: AWS::Serverless-2016-10-31
 Description: CI failure triage pipeline for ap-south-1
 
 Parameters:
+  WorkerLLMMode:
+    Type: String
+    AllowedValues: [mock, bedrock, groq, gemini]
+    Default: mock
+  GeminiSecretParameter:
+    Type: String
+    Default: /ci-triage/dev/gemini-api-key
+  GeminiModelId:
+    Type: String
+    Default: gemini-3.5-flash-lite
+  GroqSecretParameter:
+    Type: String
+    Default: /ci-triage/dev/groq-api-key
+  GroqModelId:
+    Type: String
+    Default: openai/gpt-oss-120b
   WebhookSecretParameter:
     Type: String
     Default: /ci-triage/dev/hmac-secret
@@ -35,6 +51,10 @@ Globals:
         WEBHOOK_SECRET_PARAMETER: !Ref WebhookSecretParameter
         LLM_MODE: mock
         JENKINS_ALLOWED_HOSTS: !Ref JenkinsAllowedHosts
+
+Conditions:
+  GeminiEnabled: !Equals [!Ref WorkerLLMMode, gemini]
+  GroqEnabled: !Equals [!Ref WorkerLLMMode, groq]
 
 Resources:
   TriageTable:
@@ -207,6 +227,18 @@ Resources:
             - Effect: Allow
               Action: s3:PutObject
               Resource: !Sub "${RawLogBucket.Arn}/raw/*"
+            - !If
+              - GeminiEnabled
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GeminiSecretParameter}
+              - !Ref AWS::NoValue
+            - !If
+              - GroqEnabled
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GroqSecretParameter}
+              - !Ref AWS::NoValue
             - Effect: Allow
               Action: bedrock:InvokeModel
               Resource:
@@ -222,6 +254,11 @@ Resources:
           RUN_TABLE_NAME: !Ref TriageTable
           RAW_LOG_BUCKET: !Ref RawLogBucket
           BEDROCK_MODEL_ID: !Ref BedrockModelId
+          LLM_MODE: !Ref WorkerLLMMode
+          GROQ_SECRET_PARAMETER: !Ref GroqSecretParameter
+          GROQ_MODEL_ID: !Ref GroqModelId
+          GEMINI_SECRET_PARAMETER: !Ref GeminiSecretParameter
+          GEMINI_MODEL_ID: !Ref GeminiModelId
       Events:
         Queue:
           Type: SQS

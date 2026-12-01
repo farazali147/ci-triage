@@ -109,13 +109,11 @@ class TriageAgent:
 
 
 def _backend_for(llm: LLMClient) -> EvalBackend:
-    """Return the eval backend label based on the concrete LLM client type."""
-    if isinstance(llm, BedrockLLMClient):
-        return EvalBackend.live
-    return EvalBackend.mock
+    """Use the provider's declared backend; do not guess unknown clients are mock."""
+    return EvalBackend(getattr(llm, 'backend', 'unknown'))
 
 
-def run_triage(
+def _run_triage(
     agent: TriageAgent,
     processed: ProcessedLog,
 ) -> TriageRun:
@@ -168,12 +166,12 @@ def run_triage(
             )
 
         if response.usage:
-            accumulated_usage = response.usage
+            accumulated_usage = {key: (accumulated_usage or {}).get(key, 0) + value for key, value in response.usage.items()}
         if response.model_id:
             model_id = response.model_id
 
         if response.tool_calls:
-            for call in response.tool_calls:
+            for call_index, call in enumerate(response.tool_calls):
                 tool_calls_used += 1
                 if tool_calls_used > limits.max_tool_calls:
                     return TriageRun(
@@ -201,9 +199,12 @@ def run_triage(
                 messages.append({
                     "role": "assistant",
                     "content": json.dumps(call_record),
+                    "provider_content": response.provider_content if call_index == 0 else None,
                 })
                 tool_msg: dict[str, Any] = {
                     "role": "tool",
+                    "tool_name": call["name"],
+                    "tool_batch_end": call_index == len(response.tool_calls) - 1,
                     "content": json.dumps(result),
                 }
                 if call.get("tool_use_id"):
@@ -252,3 +253,9 @@ def run_triage(
         token_usage=accumulated_usage,
         model_id=model_id,
     )
+
+
+def run_triage(agent: TriageAgent, processed: ProcessedLog) -> TriageRun:
+    run = _run_triage(agent, processed)
+    return run.model_copy(update={"provider": getattr(agent.llm, "provider", "unknown"),
+        "requested_model_id": getattr(agent.llm, "model_id", None), "returned_model_id": run.model_id})

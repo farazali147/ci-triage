@@ -1,0 +1,3 @@
+Build started
+ERROR: compile failed
+main.c:12: undefined reference to build_name

@@ -14,12 +14,19 @@ from service.aws_adapters import DynamoRunStore, S3RawLogStore
 from service.contracts import QueueMessage
 from triage.agent import TriageAgent
 from triage.llm import BedrockLLMClient, MockLLMClient, LLMResponse
+from triage.groq import GroqLLMClient
+from triage.gemini import GeminiLLMClient, DEFAULT_MODEL
+from service.aws_adapters import SsmSecretStore
 from triage.preprocess import fingerprint, preprocess_log
 from triage.schemas import BuildMeta
 from service.observability import emit_metric, log_event
 
 
 def _llm() -> Any:
+    if os.environ.get('LLM_MODE', 'mock').lower() == 'gemini':
+        return GeminiLLMClient(lambda: SsmSecretStore().get(os.environ['GEMINI_SECRET_PARAMETER']), model_id=os.environ.get('GEMINI_MODEL_ID', DEFAULT_MODEL))
+    if os.environ.get('LLM_MODE', 'mock').lower() == 'groq':
+        return GroqLLMClient(lambda: SsmSecretStore().get(os.environ['GROQ_SECRET_PARAMETER']), model_id=os.environ.get('GROQ_MODEL_ID', 'openai/gpt-oss-120b'))
     if os.environ.get("LLM_MODE", "mock").lower() != "bedrock":
         output = json.dumps({
             "category": "unknown",
@@ -110,7 +117,8 @@ def process_message(
             ),
             log_id=message.run_id,
         )
-        run = TriageAgent(llm or _llm()).run(processed)
+        client = llm or _llm()
+        run = TriageAgent(client).run(processed)
         result = run.result.model_dump(mode="json") if run.result else None
         run_store.update_owned(message.run_id, int(current), {
             "status": "completed",
@@ -122,7 +130,10 @@ def process_message(
             "build_url": message.build_url,
             "fingerprint": fingerprint("\n".join(line.text for line in processed.lines)),
             "backend": run.backend.value,
+            "provider": getattr(client, 'provider', 'unknown'),
             "model_id": run.model_id,
+            "requested_model_id": run.requested_model_id,
+            "returned_model_id": run.returned_model_id,
             "token_usage": run.token_usage,
             "latency_ms": int(run.latency_ms) if run.latency_ms is not None else None,
             "raw_log_s3_key": key,

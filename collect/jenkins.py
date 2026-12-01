@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 DEFAULT_CACHE = Path("data/raw")
@@ -30,10 +30,28 @@ class JenkinsCollectionError(RuntimeError):
 def _validate_jenkins_url(url: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError(f"Invalid Jenkins URL: {url!r}")
-    if parsed.username or parsed.password:
+        raise ValueError("Invalid Jenkins URL")
+    if parsed.username is not None or parsed.password is not None:
         raise ValueError("Do not put credentials inside Jenkins URLs")
     return url.rstrip("/")
+
+
+def _origin(url: str) -> tuple[str, str, int]:
+    parsed = urlparse(_validate_jenkins_url(url))
+    if not parsed.hostname:
+        raise ValueError("Invalid Jenkins URL")
+    return (parsed.scheme.lower(), parsed.hostname.lower(), parsed.port or (443 if parsed.scheme == "https" else 80))
+
+
+class _SameOriginRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        try:
+            same_origin = _origin(req.full_url) == _origin(newurl)
+        except ValueError:
+            same_origin = False
+        if not same_origin:
+            raise JenkinsCollectionError("Jenkins redirect changes origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _headers() -> dict[str, str]:
@@ -51,7 +69,7 @@ def _headers() -> dict[str, str]:
 def _get(url: str, timeout_s: int, max_bytes: int) -> bytes:
     request = Request(url, headers=_headers(), method="GET")
     try:
-        with urlopen(request, timeout=timeout_s) as response:
+        with build_opener(_SameOriginRedirect()).open(request, timeout=timeout_s) as response:
             content_length = response.headers.get("Content-Length")
             if content_length and int(content_length) > max_bytes:
                 raise JenkinsCollectionError(
@@ -65,10 +83,10 @@ def _get(url: str, timeout_s: int, max_bytes: int) -> bytes:
             return body
     except HTTPError as exc:
         raise JenkinsCollectionError(
-            f"Jenkins returned HTTP {exc.code} for {url}"
+            f"Jenkins returned HTTP {exc.code}"
         ) from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise JenkinsCollectionError(f"Request failed for {url}: {exc}") from exc
+        raise JenkinsCollectionError("Jenkins request failed") from exc
 
 
 def _safe_filename(job_url: str, build_number: int) -> str:
@@ -184,6 +202,8 @@ def collect_latest_failed_build(
         failed.get("url") or f"{job_url}/{build_number}/"
     ).rstrip("/")
     build_url = _validate_jenkins_url(build_url)
+    if _origin(build_url) != _origin(job_url):
+        raise JenkinsCollectionError("Jenkins build URL changes origin")
     console_url = f"{build_url}/consoleText"
     log_bytes = _get(console_url, timeout_s, max_log_bytes)
     log_text = log_bytes.decode("utf-8", errors="replace")

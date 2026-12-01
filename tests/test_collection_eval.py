@@ -195,3 +195,76 @@ def test_jenkins_handles_job_without_failed_build(tmp_path, monkeypatch):
 
     assert result["status"] == "no_failed_build"
     assert not list(tmp_path.glob("*.log"))
+
+
+@pytest.mark.parametrize("url", [
+    "https://other.example/job/test/1/",
+    "http://jenkins.example/job/test/1/",
+    "https://jenkins.example:444/job/test/1/",
+])
+def test_collector_rejects_cross_origin_build_url(tmp_path, monkeypatch, url):
+    calls = []
+    def fake_get(address, timeout_s, max_bytes):
+        calls.append(address)
+        return json.dumps({"lastFailedBuild": {"number": 1, "url": url}}).encode()
+    monkeypatch.setattr(jenkins, "_get", fake_get)
+    with pytest.raises(jenkins.JenkinsCollectionError, match="changes origin"):
+        jenkins.collect_latest_failed_build("https://jenkins.example/job/test", tmp_path, min_request_interval_s=0)
+    assert len(calls) == 1
+
+
+def test_real_http_redirects_keep_same_origin_and_block_other_port(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    received = []
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append((self.server.server_port, self.path, bool(self.headers.get("Authorization"))))
+            if self.path == "/same":
+                self.send_response(302)
+                self.send_header("Location", "/ok")
+                self.end_headers()
+            elif self.path == "/cross":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{other.server_port}/ok")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+        def log_message(self, *args):
+            pass
+
+    first = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threads = [Thread(target=server.serve_forever, daemon=True) for server in (first, other)]
+    for thread in threads:
+        thread.start()
+    try:
+        monkeypatch.setenv("JENKINS_USER", "test-user")
+        monkeypatch.setenv("JENKINS_TOKEN", "test-token")
+        base = f"http://127.0.0.1:{first.server_port}"
+        assert jenkins._get(base + "/same", 3, 100) == b"ok"
+        with pytest.raises(jenkins.JenkinsCollectionError, match="changes origin"):
+            jenkins._get(base + "/cross", 3, 100)
+        assert all(port != other.server_port for port, _, _ in received)
+        assert any(path == "/ok" and authenticated for _, path, authenticated in received)
+    finally:
+        for server in (first, other):
+            server.shutdown()
+            server.server_close()
+        for thread in threads:
+            thread.join()
+
+
+@pytest.mark.parametrize("destination", [
+    "http://jenkins.example/path",
+    "https://other.example/path",
+    "https://jenkins.example:444/path",
+])
+def test_redirect_rejects_scheme_host_and_port_change(destination):
+    from urllib.request import Request
+    handler = jenkins._SameOriginRedirect()
+    with pytest.raises(jenkins.JenkinsCollectionError, match="changes origin"):
+        handler.redirect_request(Request("https://jenkins.example/path"), None, 302, "Found", {}, destination)

@@ -71,14 +71,19 @@ def render_notification(item: dict[str, Any]) -> dict[str, Any]:
     outcome = str(item.get("outcome") or "unknown")
     model_id = item.get("model_id")
     backend = str(item.get("backend") or item.get("llm_mode") or "").lower()
+    provider_name = str(item.get('provider') or '').lower()
 
     if backend == "mock":
         provider = "mock (unvalidated)"
-    elif backend == "live" and model_id:
+    elif backend == 'live' and provider_name == 'gemini':
+        provider = f"Gemini requested {_safe_text(item.get('requested_model_id'), 100)} | returned {_safe_text(item.get('returned_model_id') or model_id or 'unavailable', 100)}"
+    elif backend == 'live' and provider_name == 'groq':
+        provider = f"Groq model {_safe_text(model_id, 100)}" if model_id else 'Groq model unavailable'
+    elif backend == "live" and model_id and provider_name in {'', 'bedrock'}:
         provider = f"Bedrock model {_safe_text(model_id, 100)}"
     elif backend == "live":
         provider = "provider unknown"
-    elif model_id:
+    elif model_id and not provider_name:
         provider = f"Bedrock model {_safe_text(model_id, 100)}"
     else:
         notifier_mode = str(os.environ.get("LLM_MODE", "mock")).lower()

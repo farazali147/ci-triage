@@ -23,6 +23,7 @@ class LLMResponse:
     tool_calls: tuple[dict[str, Any], ...] = ()
     usage: dict[str, int] | None = None
     model_id: str | None = None
+    provider_content: Any = None
 
 
 class LLMClient(Protocol):
@@ -36,6 +37,8 @@ class LLMClient(Protocol):
 
 
 class MockLLMClient:
+    backend = "mock"
+    provider = "mock"
     """Deterministic scripted model; never makes network requests."""
 
     def __init__(self, responses: Sequence[LLMResponse]) -> None:
@@ -55,6 +58,8 @@ class MockLLMClient:
 
 
 class BedrockLLMClient:
+    backend = "live"
+    provider = "bedrock"
     """Amazon Bedrock Converse API adapter implementing the LLMClient interface."""
 
     def __init__(

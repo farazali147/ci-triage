@@ -29,6 +29,8 @@ class WebhookPayload(BaseModel):
         parsed = urlparse(self.job_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("job_url must be an absolute HTTP(S) URL")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("job_url must not contain credentials")
         number = str(self.build_number)
         if not _BUILD_NUMBER_RE.fullmatch(number):
             raise ValueError("build_number must be a positive integer")
@@ -36,6 +38,8 @@ class WebhookPayload(BaseModel):
             build_parsed = urlparse(self.build_url)
             if build_parsed.scheme not in {"http", "https"} or not build_parsed.netloc:
                 raise ValueError("build_url must be an absolute HTTP(S) URL")
+            if build_parsed.username is not None or build_parsed.password is not None:
+                raise ValueError("build_url must not contain credentials")
         return self
 
     @property

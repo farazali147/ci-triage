@@ -137,7 +137,15 @@ def calculate_metrics(
             count for outcome, count in outcome_counts.items()
             if outcome in FAILURE_OUTCOMES
         ),
+        "token_usage": {
+            "measured_runs": sum(isinstance(row.get("token_usage"), dict) for row in rows),
+            "totals": {key: sum((row.get("token_usage") or {}).get(key, 0) for row in rows)
+                       for key in ("input_tokens", "output_tokens", "total_tokens")},
+        },
+        "grounding_not_measurable": [row.get("log_id") for row in rows
+                                    if not isinstance(row.get("grounding_score"), (int, float))],
         "evidence_grounding": {
+            "fully_grounded_runs": sum(value == 1.0 for value in grounding_values),
             "scored_runs": len(grounding_values),
             "mean_score": (
                 sum(grounding_values) / len(grounding_values)

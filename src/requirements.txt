@@ -1,2 +1,5 @@
 boto3>=1.28.0
 pydantic>=2
+groq==1.7.0
+
+google-genai==1.56.0

@@ -120,6 +120,39 @@ Jenkins credentials, if required, must use a separate approved secret path.
 
 ## Jenkins local integration and secure bridge
 
+### Groq review and live validation
+
+The optional `WorkerLLMMode=groq` uses `GroqModelId` and reads the API key
+from the SecureString named by `GroqSecretParameter`. The worker role receives
+`ssm:GetParameter` for that parameter only when Groq is enabled. Create the
+key privately in the Groq console and store it privately as an SSM SecureString;
+do not paste it into chat, source, shell history, or a SAM parameter override.
+Use the AWS console's Parameter Store secure entry for the key. The default
+parameter path is `/ci-triage/dev/groq-api-key`; a customer-managed KMS key
+would require separately reviewed decrypt permissions.
+
+Before a paid test, review a SAM changeset, enable Groq, and use exactly one
+signed synthetic webhook. Check backend, provider, model, outcome, evidence,
+token usage, storage, and notification. Then restore `WorkerLLMMode=mock`
+through another reviewed changeset and verify the worker configuration. No
+live Groq validation or model-quality claim is established by local mocks.
+The existing 13-case evaluator does not yet select Groq; do not present its
+mock output as a Groq evaluation.
+
+The collector reuses its cached build without checking Jenkins unless
+`--force-refresh` is supplied. Cached logs and S3 raw logs contain original,
+potentially sensitive text. The bridge rejects logs that exceed its character
+or serialized 64 KiB body limit; it does not truncate them. The collector's
+5 MB fetch limit therefore does not guarantee that a log fits the bridge.
+
+Collector build URLs and Jenkins HTTP redirects must retain the original
+scheme, hostname, and effective port. Same-origin redirects are allowed;
+cross-origin redirects, including HTTPS-to-HTTP, fail. Installations that use
+a different canonical Jenkins origin must configure that origin as the job
+URL. This restriction also applies to worker remote fetches. HMAC verifies
+possession of the shared secret and request integrity; it does not independently
+prove that an embedded log originated in Jenkins.
+
 The laptop Jenkins container at `http://localhost:8080` is reachable only
 from the local collector. AWS Lambda cannot reach laptop `localhost`, and the
 Jenkins instance must not be exposed publicly.
