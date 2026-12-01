@@ -160,7 +160,7 @@ def _load_phase4a_dataset(path: Path) -> tuple[dict[str, Any], list[dict[str, An
     cases: list[dict[str, Any]] = manifest["cases"]
     for case in cases:
         log_path = path.parent / case["log"]
-        content = log_path.read_bytes()
+        content = log_path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
         actual_hash = hashlib.sha256(content).hexdigest()
         if actual_hash != case["content_hash"]:
             raise ValueError(f"Content hash mismatch for {case['id']}")

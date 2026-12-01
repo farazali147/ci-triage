@@ -12,6 +12,7 @@ dependencies = [
     "pytest",
     "boto3>=1.28.0",
     "google-genai==1.56.0",
+    "groq==1.7.0",
 ]
 
 [tool.setuptools.packages.find]

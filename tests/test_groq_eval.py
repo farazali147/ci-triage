@@ -1,4 +1,5 @@
 import json
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,27 @@ import pytest
 from eval import run
 from triage.groq import GroqLLMClient
 from triage.llm import LLMResponse, MockLLMClient
+
+
+@pytest.mark.parametrize("line_ending", [b"\n", b"\r\n"])
+def test_dataset_hash_is_independent_of_line_endings(tmp_path, line_ending):
+    source = Path("eval/phase4a_cases")
+    manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    case = manifest["cases"][0]
+    content = (source / case["log"]).read_bytes()
+    canonical = content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    case["content_hash"] = hashlib.sha256(canonical).hexdigest()
+
+    dataset = tmp_path / "dataset"
+    dataset.mkdir()
+    (dataset / case["log"]).write_bytes(canonical.replace(b"\n", line_ending))
+    manifest["cases"] = [case]
+    manifest_path = dataset / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    _, cases = run._load_phase4a_dataset(manifest_path)
+
+    assert cases[0]["id"] == case["id"]
 
 
 def test_mock_selection_needs_no_key(monkeypatch):

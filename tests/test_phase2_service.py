@@ -308,14 +308,17 @@ def test_dynamodb_boundary_rejects_non_finite_nested_floats() -> None:
     assert table.update_called is False
 
 
-def test_functional_mock_smoke_uses_actual_build_3_evidence() -> None:
-    log_path = Path(__file__).parents[1] / "data" / "raw" / (
-        "job_CI-CD_20Demo_20using_20jenkins-build-3.log"
+def test_functional_mock_smoke_uses_grounded_test_failure_evidence() -> None:
+    log_path = (
+        Path(__file__).parents[1]
+        / "eval"
+        / "phase4a_cases"
+        / "case-003.log"
     )
     raw_log = log_path.read_text(encoding="utf-8")
     evidence_line_no = next(
         index for index, line in enumerate(raw_log.splitlines(), start=1)
-        if "ERROR: TestUserService failed" in line
+        if "ERROR: TestCheckout failed" in line
     )
     processed = preprocess_log(
         raw_log,
@@ -329,12 +332,12 @@ def test_functional_mock_smoke_uses_actual_build_3_evidence() -> None:
     )
     response = {
         "category": "test_failure",
-        "root_cause": "UserService returned HTTP 500 during the test stage.",
+        "root_cause": "TestCheckout received an unexpected HTTP 500 response.",
         "evidence": [{
             "line_no": evidence_line_no,
-            "quote": "ERROR: TestUserService failed",
+            "quote": "ERROR: TestCheckout failed",
         }],
-        "suggested_fix": "Inspect the UserService error path and its HTTP status handling.",
+        "suggested_fix": "Inspect the TestCheckout failure and HTTP status handling.",
         "confidence": 0.9,
         "is_flaky": False,
     }
